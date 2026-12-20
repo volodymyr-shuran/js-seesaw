@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Starter template for browser physics simulations built with Matter.js.">
+    <meta name="theme-color" content="#1d2128">
+    <title>JS Seesaw · Matter.js template</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/src/style.css">
+  </head>
+  <body>
+    <header class="toolbar">
+      <h1 class="toolbar__title">JS Seesaw <small>Matter.js template</small></h1>
+      <div class="toolbar__actions" role="group" aria-label="Simulation controls">
+        <button type="button" id="toggle-run">Pause</button>
+        <button type="button" id="reset">Reset</button>
+      </div>
+      <p class="toolbar__stats">
+        <span id="body-count">0</span> bodies · <span id="fps">0</span> fps
+      </p>
+    </header>
+
+    <div class="panels">
+      <section class="panel" aria-labelledby="seesaw-panel-title">
+        <h2 class="panel__title" id="seesaw-panel-title">Seesaw</h2>
+        <div class="panel__controls" role="group" aria-label="Seesaw arms and weight">
+          <div class="field">
+            <label for="left-arm">Left arm</label>
+            <input type="range" id="left-arm" min="190" max="810" step="10" value="330">
+            <output id="left-arm-value" for="left-arm">330 px</output>
+          </div>
+          <div class="field">
+            <label for="right-arm">Right arm</label>
+            <input type="range" id="right-arm" min="190" max="810" step="10" value="330">
+            <output id="right-arm-value" for="right-arm">330 px</output>
+          </div>
+          <div class="field">
+            <label for="plank-density">Density</label>
+            <input type="number" id="plank-density" min="0.0001" max="0.05" step="0.0001" value="0.001" required>
+          </div>
+          <p class="mass-readout">
+            <span class="mass-readout__swatch mass-readout__swatch--plank" aria-hidden="true"></span>
+            Mass <output id="plank-mass" for="plank-density left-arm right-arm">15 kg</output>
+          </p>
+          <div class="field">
+            <label for="pivot-spring">Spring</label>
+            <input type="range" id="pivot-spring" min="0" max="31" step="1" value="11" aria-valuetext="10 newton-metres per degree">
+            <output id="pivot-spring-value" for="pivot-spring">10 N·m/°</output>
+          </div>
+        </div>
+        <p class="panel__hint" id="seesaw-status" role="status">Spring pulls the plank toward level, so it tilts by the unbalanced torque ÷ spring. Density and Spring apply at once; arm sliders rebuild the seesaw when released, keeping the cubes.</p>
+      </section>
+
+      <section class="panel" aria-labelledby="cube-panel-title">
+        <h2 class="panel__title" id="cube-panel-title">Cubes</h2>
+        <form class="panel__controls" id="cube-form" aria-label="Add a cube">
+          <div class="field">
+            <label for="cube-size">Size</label>
+            <input type="range" id="cube-size" name="size" min="16" max="160" step="4" value="44">
+            <output id="cube-size-value" for="cube-size">44 px</output>
+          </div>
+          <div class="field">
+            <label for="cube-density">Density</label>
+            <input type="number" id="cube-density" name="density" min="0.0001" max="0.05" step="0.0001" value="0.001" required>
+          </div>
+          <p class="mass-readout">
+            <span class="mass-readout__swatch" id="cube-swatch" aria-hidden="true"></span>
+            Mass <output id="cube-mass" for="cube-size cube-density">1.9 kg</output>
+          </p>
+          <button type="submit">Add cube</button>
+        </form>
+        <p class="panel__hint" id="cube-status" role="status">Or click an empty spot on the stage.</p>
+      </section>
+    </div>
+
+    <main id="stage" class="stage" aria-label="Physics simulation">
+      <noscript>
+        <p class="stage__message">This simulation needs JavaScript. Enable it and reload the page.</p>
+      </noscript>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
