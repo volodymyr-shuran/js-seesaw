@@ -29,6 +29,16 @@ Then open http://localhost:5173.
 | `npm run validate:dist` | HTML validation of the built `dist/index.html`                  |
 | `npm run check`         | Lint, validate, build, then validate the build: run before a commit |
 
+## Deploying to GitHub Pages
+
+`.github/workflows/deploy.yml` runs `npm run check` on every push to `main` and publishes `dist/`
+to GitHub Pages. It only deploys when the checks pass. To run it by hand, use **Run workflow** on
+the repository's **Actions** tab. Before the first deploy, set **Settings → Pages → Source** to
+**GitHub Actions** in the repository on GitHub.
+
+The site is served from `https://<user>.github.io/<repo>/`. Asset paths in the build are relative
+(`base: './'` in `vite.config.js`), so it works under that sub-path or under a custom domain.
+
 ## Project layout
 
 ```
