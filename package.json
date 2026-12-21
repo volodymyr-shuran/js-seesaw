@@ -2,7 +2,7 @@
   "name": "js-seesaw",
   "version": "0.1.0",
   "private": true,
-  "description": "Starter template for browser physics simulations with Matter.js and Vite.",
+  "description": "Starter template for browser physics simulations with Rapier 2D and Vite.",
   "type": "module",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
@@ -17,11 +17,10 @@
     "check": "npm run lint && npm run validate && npm run build && npm run validate:dist"
   },
   "dependencies": {
-    "matter-js": "^0.20.0"
+    "@dimforge/rapier2d-compat": "^0.21.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/matter-js": "^0.20.2",
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "html-validate": "^11.4.0",

@@ -1,7 +1,4 @@
-import Matter from 'matter-js';
-import { NEWTONS_PER_FORCE_UNIT, PX_PER_METRE, formatKilograms } from './units.js';
-
-const { Composite, Events } = Matter;
+import { NEWTON_METRES_PER_TORQUE_UNIT, formatKilograms } from './units.js';
 
 /**
  * Live text drawn over the seesaw demo:
@@ -20,35 +17,30 @@ const OUTLINE_COLOR = '#14171c';
 const ON_CUBE_COLOR = '#14171c';
 
 /**
- * @param {ReturnType<typeof import('./simulation.js').createSimulation>} sim
+ * @param {import('./simulation.js').Simulation} sim
  */
 export function attachSeesawLabels(sim) {
-  const { engine, render } = sim;
-  const fontFamily = getComputedStyle(render.canvas).fontFamily || 'system-ui, sans-serif';
+  const fontFamily = getComputedStyle(sim.canvas).fontFamily || 'system-ui, sans-serif';
 
   // Smoothed torque on each arm, for the plank it was measured on.
   let torques = { plank: null, left: 0, right: 0 };
 
-  Events.on(engine, 'afterUpdate', () => {
-    const seesaw = findSeesaw(sim.world);
+  sim.onAfterStep(() => {
+    const seesaw = findSeesaw(sim);
     if (!seesaw) return;
     if (torques.plank !== seesaw.plank) torques = { plank: seesaw.plank, left: 0, right: 0 };
 
-    const measured = measureArmTorques(engine, seesaw);
-    const blend = 1 - Math.exp(-engine.timing.lastDelta / LOAD_SMOOTHING_MS);
+    const measured = measureArmTorques(sim, seesaw);
+    const blend = 1 - Math.exp(-(sim.timestep * 1000) / LOAD_SMOOTHING_MS);
     torques.left += (measured.left - torques.left) * blend;
     torques.right += (measured.right - torques.right) * blend;
   });
 
-  Events.on(render, 'afterRender', () => {
-    const ctx = render.context;
-    const ratio = render.options.pixelRatio;
-    ctx.save();
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  sim.onAfterRender((ctx) => {
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
 
-    const seesaw = findSeesaw(sim.world);
+    const seesaw = findSeesaw(sim);
     if (seesaw) {
       const current = torques.plank === seesaw.plank ? torques : { left: 0, right: 0 };
       drawAngle(ctx, fontFamily, seesaw);
@@ -56,87 +48,86 @@ export function attachSeesawLabels(sim) {
       drawArm(ctx, fontFamily, seesaw, 'right', current.right);
     }
 
-    for (const body of Composite.allBodies(sim.world)) {
-      if (body.label === 'cube') drawCubeMass(ctx, fontFamily, body);
+    for (const entity of sim.entities) {
+      if (entity.label === 'cube') drawCubeMass(ctx, fontFamily, entity);
     }
-    ctx.restore();
   });
 }
 
 /**
  * The seesaw's parts, or null if the scene has none.
- * @param {Matter.World | Matter.Composite} world
+ * @param {import('./simulation.js').Simulation} sim
  */
-export function findSeesaw(world) {
-  const bodies = Composite.allBodies(world);
-  const plank = bodies.find((body) => body.label === 'seesaw');
-  const triangle = bodies.find((body) => body.label === 'pivotTriangle');
-  const pivot = Composite.allConstraints(world).find((constraint) => constraint.label === 'seesawPivot');
-  if (!plank || !triangle || !pivot || !plank.plugin.seesaw) return null;
-  return { plank, triangle, pivot: pivot.pointA, ...plank.plugin.seesaw };
+export function findSeesaw(sim) {
+  const plank = sim.find('seesaw');
+  const triangle = sim.find('pivotTriangle');
+  if (!plank?.data.seesaw || !triangle) return null;
+  return { plank, triangle, ...plank.data.seesaw };
 }
 
 /**
  * Torque, in N·m, that the moving bodies touching the plank put on each arm about the pivot
- * during the last step: each contact's push (from the solver's contact impulse ÷ step time²)
- * times its distance from the pivot. Contacts are split by which side of the pivot they
- * touch; the floor, other static bodies and the plank's own weight are not counted.
+ * during the last step: each contact's push (Rapier's contact impulse ÷ step time) times its
+ * distance from the pivot. Contacts are split by which side of the pivot they touch; the
+ * floor, other fixed bodies and the plank's own weight are not counted.
  * Positive turns that arm's end down; negative would mean something is lifting the arm.
  *
- * @param {Matter.Engine} engine
+ * The plank's collider must sit at its body's origin (as createSeesaw makes it), so
+ * contact points in the collider's frame are also in the plank's frame.
+ *
+ * @param {import('./simulation.js').Simulation} sim
  * @param {NonNullable<ReturnType<typeof findSeesaw>>} seesaw
  * @returns {{ left: number, right: number }}
  */
-export function measureArmTorques(engine, { plank, pivot }) {
+export function measureArmTorques(sim, { plank, pivotOnPlank }) {
   const torques = { left: 0, right: 0 };
-  const dt = engine.timing.lastDelta;
-  if (!dt) return torques;
-  const axisX = Math.cos(plank.angle);
-  const axisY = Math.sin(plank.angle);
-
-  for (const pair of engine.pairs.list) {
-    if (!pair.isActive || pair.isSensor) continue;
-    const { parentA, parentB, normal } = pair.collision;
-    const other = parentA === plank ? parentB : parentB === plank ? parentA : null;
-    if (!other || other.isStatic) continue;
-    // The normal points from parentB to parentA; the push on the plank is towards the plank.
-    const towardPlank = parentA === plank ? 1 : -1;
-
-    for (let i = 0; i < pair.contactCount; i += 1) {
-      const { vertex, normalImpulse } = pair.contacts[i];
-      const push = (-normalImpulse / (dt * dt)) * NEWTONS_PER_FORCE_UNIT;
-      const forceX = normal.x * towardPlank * push;
-      const forceY = normal.y * towardPlank * push;
-      const offsetX = vertex.x - pivot.x;
-      const offsetY = vertex.y - pivot.y;
-      // Clockwise on screen (y points down) turns the right end down.
-      const clockwise = (offsetX * forceY - offsetY * forceX) / PX_PER_METRE;
-
-      const side = offsetX * axisX + offsetY * axisY < 0 ? 'left' : 'right';
-      torques[side] += side === 'left' ? -clockwise : clockwise;
-    }
+  const dt = sim.timestep;
+  for (const collider of plank.colliders) {
+    sim.world.contactPairsWith(collider, (other) => {
+      if (other.parent()?.isFixed()) return;
+      sim.world.contactPair(collider, other, (manifold, flipped) => {
+        // When flipped, the manifold's "1" side is the other collider and "2" is the plank.
+        const normal = flipped ? manifold.localNormal2() : manifold.localNormal1(); // out of the plank
+        for (let i = 0; i < manifold.numContacts(); i += 1) {
+          const impulse = manifold.contactImpulse(i);
+          if (!impulse) continue;
+          const point = flipped ? manifold.localContactPoint2(i) : manifold.localContactPoint1(i);
+          const push = impulse / dt; // force on the plank, pointing into it
+          const forceX = -normal.x * push;
+          const forceY = -normal.y * push;
+          const offsetX = point.x - pivotOnPlank.x;
+          const offsetY = point.y - pivotOnPlank.y;
+          // Clockwise on screen (y points down) turns the right end down.
+          const clockwise = (offsetX * forceY - offsetY * forceX) * NEWTON_METRES_PER_TORQUE_UNIT;
+          const side = offsetX < 0 ? 'left' : 'right';
+          torques[side] += side === 'left' ? -clockwise : clockwise;
+        }
+      });
+    });
   }
   return torques;
 }
 
 /** The plank's tilt, in the lower part of the pivot triangle. */
 function drawAngle(ctx, fontFamily, { plank, triangle }) {
-  const radius = Math.max(...triangle.vertices.map((v) => Math.hypot(v.x - triangle.position.x, v.y - triangle.position.y)));
+  const { radius } = triangle.data;
+  const centre = triangle.body.translation();
   const fontSize = clamp(radius * 0.3, 10, 14);
   ctx.font = `600 ${fontSize}px ${fontFamily}`;
   ctx.textBaseline = 'middle';
   ctx.fillStyle = TEXT_COLOR;
-  const degrees = Math.abs((plank.angle * 180) / Math.PI);
-  ctx.fillText(`${degrees.toFixed(1)}°`, triangle.position.x, triangle.position.y + radius * 0.2);
+  const degrees = Math.abs((plank.body.rotation() * 180) / Math.PI);
+  ctx.fillText(`${degrees.toFixed(1)}°`, centre.x, centre.y + radius * 0.2);
 }
 
 /** "length px (torque … N·m)" under the middle of one arm, turned with the plank. */
 function drawArm(ctx, fontFamily, { plank, pivot, leftArm, rightArm, thickness }, side, torque) {
   const length = side === 'left' ? leftArm : rightArm;
   const offset = (side === 'left' ? -length : length) / 2;
+  const angle = plank.body.rotation();
   ctx.save();
-  ctx.translate(pivot.x + Math.cos(plank.angle) * offset, pivot.y + Math.sin(plank.angle) * offset);
-  ctx.rotate(plank.angle);
+  ctx.translate(pivot.x + Math.cos(angle) * offset, pivot.y + Math.sin(angle) * offset);
+  ctx.rotate(angle);
   ctx.textBaseline = 'top';
   ctx.font = `500 12px ${fontFamily}`;
   const text = `${Math.round(length)} px (torque ${formatNewtonMetres(torque)})`;
@@ -146,8 +137,9 @@ function drawArm(ctx, fontFamily, { plank, pivot, leftArm, rightArm, thickness }
 
 /** The cube's mass on its face, or just above it when the cube is too small for the text. */
 function drawCubeMass(ctx, fontFamily, cube) {
-  const text = formatKilograms(cube.mass);
-  const edge = Math.sqrt(cube.area);
+  const text = formatKilograms(cube.body.mass());
+  const edge = cube.data.size;
+  const { x, y } = cube.body.translation();
   const fontSize = 11;
   ctx.font = `600 ${fontSize}px ${fontFamily}`;
   // Text that fits inside the cube's inscribed circle stays on the face however it turns.
@@ -155,10 +147,13 @@ function drawCubeMass(ctx, fontFamily, cube) {
   if (halfDiagonal + 2 <= edge / 2) {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = ON_CUBE_COLOR;
-    ctx.fillText(text, cube.position.x, cube.position.y);
+    ctx.fillText(text, x, y);
   } else {
+    // Just above the turned cube's highest corner.
+    const angle = cube.body.rotation();
+    const top = y - ((Math.abs(Math.cos(angle)) + Math.abs(Math.sin(angle))) * edge) / 2;
     ctx.textBaseline = 'bottom';
-    outlinedText(ctx, text, cube.position.x, cube.bounds.min.y - 3, TEXT_COLOR);
+    outlinedText(ctx, text, x, top - 3, TEXT_COLOR);
   }
 }
 
