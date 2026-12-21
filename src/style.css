@@ -208,13 +208,17 @@ input[type="number"]:invalid {
   overflow: hidden;
 }
 
-/* Matter.js sets the canvas pixel size itself; keep it out of the layout flow. */
+/* The simulation sets the canvas pixel size itself; keep it out of the layout flow. */
 .stage canvas {
   position: absolute;
   inset: 0;
   display: block;
   touch-action: none;
   cursor: crosshair; /* clicking an empty spot adds a cube */
+}
+
+.stage canvas.is-dragging {
+  cursor: grabbing;
 }
 
 .stage__message {

@@ -13,5 +13,7 @@ export default defineConfig({
   },
   build: {
     sourcemap: true,
+    // Rapier's -compat package inlines its WebAssembly, so the bundle is ~3.4 MB before gzip.
+    chunkSizeWarningLimit: 3600,
   },
 });

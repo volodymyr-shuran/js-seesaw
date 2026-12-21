@@ -1,7 +1,9 @@
 import { createSimulation } from './simulation.js';
+import { returnSprings } from './physics.js';
 import {
   createScene,
   createCube,
+  cubeMass,
   cubeColor,
   seesawArmLimits,
   findPlank,
@@ -50,13 +52,15 @@ const springOutput = document.querySelector('#pivot-spring-value');
 /** Pivot spring stiffness in N·m/°; createScene reads it on every reset and rebuild. */
 let pivotSpring = springFromSlider(springInput.valueAsNumber);
 
-const sim = createSimulation(stage, {
-  createScene: (size) => createScene(size, { ...arms, density: plankDensity, spring: pivotSpring }),
+// Rapier's WebAssembly loads first, so this waits for it.
+const sim = await createSimulation(stage, {
+  createScene: (simulation, size) => createScene(simulation, size, { ...arms, density: plankDensity, spring: pivotSpring }),
 });
-sim.render.canvas.setAttribute(
+sim.canvas.setAttribute(
   'aria-label',
   'Physics simulation of a seesaw. Click an empty spot to add a cube, or drag a body to move it.',
 );
+returnSprings(sim);
 attachSeesawLabels(sim);
 sim.start();
 
@@ -75,15 +79,15 @@ resetButton.addEventListener('click', () => {
 
 /** Shows the live plank's mass (it changes with density and with the arm lengths). */
 function showPlankMass() {
-  const plank = findPlank(sim.world);
-  plankMassOutput.value = plank ? formatKilograms(plank.mass, 3) : '–';
+  const plank = findPlank(sim);
+  plankMassOutput.value = plank ? formatKilograms(plank.body.mass(), 3) : '–';
 }
 
 // Applied as you type, to the plank in place: it keeps its tilt and the cubes on it.
 plankDensityInput.addEventListener('input', () => {
   if (!plankDensityInput.checkValidity()) return; // keep the last valid density
   plankDensity = plankDensityInput.valueAsNumber;
-  const plank = findPlank(sim.world);
+  const plank = findPlank(sim);
   if (plank) setPlankDensity(plank, plankDensity);
   showPlankMass();
 });
@@ -109,7 +113,7 @@ function showSpring() {
 springInput.addEventListener('input', () => {
   pivotSpring = springFromSlider(springInput.valueAsNumber);
   showSpring();
-  const plank = findPlank(sim.world);
+  const plank = findPlank(sim);
   if (plank) setPivotSpring(plank, pivotSpring);
 });
 showSpring();
@@ -149,7 +153,7 @@ for (const [side, { input, output }] of Object.entries(armControls)) {
   input.addEventListener('change', () => {
     arms[side] = input.valueAsNumber;
     fitArmSliders();
-    const lost = sim.rebuild((body) => body.label === 'cube');
+    const lost = sim.rebuild((entity) => entity.label === 'cube');
     showPlankMass();
     seesawStatus.textContent = lost
       ? `${lost} ${lost === 1 ? 'cube' : 'cubes'} had no room on the new seesaw.`
@@ -172,8 +176,7 @@ function updateCubePreview() {
   sizeOutput.value = `${sizeInput.value} px`;
   const settings = readCubeSettings();
   if (settings) {
-    const { mass } = createCube({ x: 0, y: 0, ...settings });
-    massOutput.value = formatKilograms(mass);
+    massOutput.value = formatKilograms(cubeMass(settings.size, settings.density));
     swatch.style.backgroundColor = cubeColor(settings.density);
   } else {
     massOutput.value = '–';
@@ -217,7 +220,7 @@ requestAnimationFrame(function updateStats(now) {
   requestAnimationFrame(updateStats);
 });
 
-// Handy in DevTools while developing: `sim.engine`, `sim.world`, `sim.reset()`...
+// Handy in DevTools while developing: `sim.world`, `sim.entities`, `sim.reset()`, `sim.RAPIER`...
 if (import.meta.env.DEV) {
   window.sim = sim;
 }

@@ -1,30 +1,40 @@
-import Matter from 'matter-js';
+import RAPIER from '@dimforge/rapier2d-compat';
 import { newtonMetresPerDegreeToTorquePerRadian } from './units.js';
 
-const { Bodies, Body, Composite, Constraint } = Matter;
+const { RigidBodyDesc, ColliderDesc, JointData, MotorModel } = RAPIER;
 
 /**
  * Demo content for the template: a seesaw balanced on a triangular pivot.
  * Replace `createScene` with your own world. Coordinates are CSS pixels with
- * (0, 0) at the top-left of the stage; `floorY` is the top of the floor.
+ * (0, 0) at the top-left of the stage and y pointing down; `floorY` is the top of the floor.
  */
 
 export const palette = ['#f4a261', '#2a9d8f', '#e9c46a', '#e76f51', '#8ab4f8'];
 
 const FRAME_COLOR = '#4a5160';
 
-/** The plank's default density: Matter's default, so cubes of similar density can tip it. */
+/** The plank's default density, in kg per px²: cubes of similar density can tip it. */
 export const DEFAULT_PLANK_DENSITY = 0.001;
 
 /** Default return-spring stiffness at the pivot, in N·m per degree (0 = no spring). */
 export const DEFAULT_PIVOT_SPRING = 10;
 
 /**
+ * Collision groups for Rapier: the top 16 bits say which groups a collider is in, the
+ * bottom 16 which groups it collides with. The plank and the pivot triangle leave each
+ * other out; everything else (default 0xffffffff) collides with both.
+ */
+const PIVOT_GROUP = 0x0002;
+const PLANK_GROUP = 0x0004;
+const PIVOT_COLLISION_GROUPS = (PIVOT_GROUP << 16) | (0xffff & ~PLANK_GROUP);
+const PLANK_COLLISION_GROUPS = (PLANK_GROUP << 16) | (0xffff & ~PIVOT_GROUP);
+
+/**
  * @typedef {object} SeesawOptions
  * @property {number} [left] Length of the left arm, from the pivot to the plank's end, in
  *   CSS pixels. Omitted arms use the default length.
  * @property {number} [right] Length of the right arm.
- * @property {number} [density] The plank's density (mass per square pixel), which sets its
+ * @property {number} [density] The plank's density (kg per square pixel), which sets its
  *   weight. Defaults to DEFAULT_PLANK_DENSITY.
  * @property {number} [spring] Stiffness of the return spring at the pivot, in N·m per degree:
  *   the plank tilts 1° for every `spring` N·m of unbalanced torque. 0 lets it swing freely.
@@ -32,43 +42,45 @@ export const DEFAULT_PIVOT_SPRING = 10;
  */
 
 /**
+ * @param {import('./simulation.js').Simulation} sim
  * @param {import('./simulation.js').StageSize} size
  * @param {SeesawOptions} [seesaw]
  */
-export function createScene(size, seesaw = {}) {
+export function createScene(sim, size, seesaw = {}) {
   const unit = baseUnit(size);
-  return [...createSeesaw(size, unit, seesaw)];
+  createSeesaw(sim, size, unit, seesaw);
 }
 
 /**
- * The seesaw's plank, or undefined if the world has none.
- * @param {Matter.World | Matter.Composite} world
+ * The seesaw's plank, or undefined if the scene has none.
+ * @param {import('./simulation.js').Simulation} sim
  */
-export function findPlank(world) {
-  return Composite.allBodies(world).find((body) => body.label === 'seesaw');
+export function findPlank(sim) {
+  return sim.find('seesaw');
 }
 
 /**
  * Changes the plank's density, and so its mass, in place: it keeps its tilt and whatever
- * is on it. Matter scales the plank's moment of inertia along with the mass.
- * @param {Matter.Body} plank
+ * is on it. Its moment of inertia changes with the mass.
+ * @param {import('./simulation.js').Entity} plank
  * @param {number} density
  */
 export function setPlankDensity(plank, density) {
   if (!(density > 0)) throw new RangeError(`Plank density must be a positive number (got ${density}).`);
-  Body.setDensity(plank, density);
+  for (const collider of plank.colliders) collider.setDensity(density);
+  plank.body.recomputeMassPropertiesFromColliders();
 }
 
 /**
  * Changes the stiffness of the return spring at the pivot, in N·m per degree (0 = none).
- * @param {Matter.Body} plank
+ * @param {import('./simulation.js').Entity} plank
  * @param {number} newtonMetresPerDegree
  */
 export function setPivotSpring(plank, newtonMetresPerDegree) {
   if (!(newtonMetresPerDegree >= 0)) {
     throw new RangeError(`Pivot spring stiffness must be 0 or more (got ${newtonMetresPerDegree}).`);
   }
-  plank.plugin.returnSpring.stiffness = newtonMetresPerDegreeToTorquePerRadian(newtonMetresPerDegree);
+  plank.data.returnSpring.stiffness = newtonMetresPerDegreeToTorquePerRadian(newtonMetresPerDegree);
 }
 
 /**
@@ -86,25 +98,36 @@ export function seesawArmLimits(size) {
 }
 
 /**
- * A cube for the toolbar's cube tool.
- * `size` is the edge length in CSS pixels. `density` is Matter's mass per square pixel:
- * 0.001 is Matter's default and the seesaw plank's default density, so mass = density × size².
+ * A cube for the toolbar's cube tool, to pass to `sim.place()` or `sim.add()`.
+ * `size` is the edge length in CSS pixels. `density` is kg per square pixel, so its mass is
+ * density × size² (see cubeMass): 0.001 is the seesaw plank's default density.
  *
  * @param {{ x: number, y: number, size: number, density: number }} options
+ * @returns {import('./simulation.js').BodySpec}
  */
 export function createCube({ x, y, size, density }) {
   if (!(size > 0) || !(density > 0)) {
     throw new RangeError(`Cube size and density must be positive numbers (got ${size}, ${density}).`);
   }
-  return Bodies.rectangle(x, y, size, size, {
+  return {
     label: 'cube',
-    density,
-    friction: 1, // with holdOnSlopes, a cube grips any slope up to atan(friction) = 45°
-    restitution: 0.1,
-    chamfer: { radius: Math.min(6, size * 0.12) },
-    plugin: { holdOnSlopes: true }, // see holdOnSlopes() in simulation.js
-    render: fill(cubeColor(density)),
-  });
+    // Continuous collision detection, so a small heavy cube dropped from high up can't
+    // pass through the plank in one step.
+    body: RigidBodyDesc.dynamic().setTranslation(x, y).setCcdEnabled(true),
+    colliders: [
+      ColliderDesc.cuboid(size / 2, size / 2)
+        .setDensity(density)
+        .setFriction(1) // grips any slope up to atan(friction) = 45°
+        .setRestitution(0.1),
+    ],
+    style: { fill: cubeColor(density), cornerRadius: Math.min(6, size * 0.12) },
+    data: { size },
+  };
+}
+
+/** A cube's mass in kg: density × size². */
+export function cubeMass(size, density) {
+  return density * size * size;
 }
 
 /** The density range the cube colours span, on a log scale: blue is light, red is heavy. */
@@ -128,10 +151,8 @@ function seesawFrame({ width, floorY }, unit) {
   const anchorY = floorY - unit;
   const pivotRadius = unit * 2;
   const seesawHeight = unit / 2;
-  // The plank's underside sits on the triangle's tip, and the pivot constraint (not a
-  // collision) holds it there. The plank and triangle share a negative collision group,
-  // so they never collide: whenever the plank overlapped the static tip, Matter's
-  // overlap correction kept pushing anything on the plank upward and shapes hopped.
+  // The plank's underside sits on the triangle's tip, and the pivot joint (not a collision)
+  // holds it there: the plank and the triangle are in collision groups that skip each other.
   const pivotY = anchorY - pivotRadius - seesawHeight / 2;
   return { anchorX, anchorY, pivotRadius, seesawHeight, pivotY };
 }
@@ -148,7 +169,13 @@ function armRange(size, unit) {
   return { min, max, standard: unit * 7.5 };
 }
 
-function createSeesaw(size, unit, { left, right, density = DEFAULT_PLANK_DENSITY, spring = DEFAULT_PIVOT_SPRING }) {
+/**
+ * @param {import('./simulation.js').Simulation} sim
+ * @param {import('./simulation.js').StageSize} size
+ * @param {number} unit
+ * @param {SeesawOptions} options
+ */
+function createSeesaw(sim, size, unit, { left, right, density = DEFAULT_PLANK_DENSITY, spring = DEFAULT_PIVOT_SPRING }) {
   const { anchorX, anchorY, pivotRadius, seesawHeight, pivotY } = seesawFrame(size, unit);
   const { min, max, standard } = armRange(size, unit);
   const clampArm = (length) => Math.min(max, Math.max(min, Number.isFinite(length) ? length : standard));
@@ -160,67 +187,56 @@ function createSeesaw(size, unit, { left, right, density = DEFAULT_PLANK_DENSITY
   // is heavier and the seesaw leans that way, like a real uneven plank.
   const seesawWidth = leftArm + rightArm;
   const plankCentreX = anchorX + (rightArm - leftArm) / 2;
-  const pivotGroup = Body.nextGroup(true);
+  const pivot = { x: anchorX, y: pivotY };
+  // Where the pivot is on the plank, in the plank's own frame (its centre is the origin).
+  const pivotOnPlank = { x: anchorX - plankCentreX, y: 0 };
 
-  const pivotTriangle = Bodies.polygon(
-    anchorX,
-    anchorY,
-    3,
-    pivotRadius,
-    {
-      isStatic: true,
-      label: "pivotTriangle",
-      collisionFilter: { group: pivotGroup },
-      render: fill(FRAME_COLOR),
-      angle: -0.52
-    }
-  );
-
-  const seesaw = Bodies.rectangle(
-    plankCentreX,
-    pivotY,
-    seesawWidth,
-    seesawHeight,
-    {
-      label: 'seesaw',
-      density: density > 0 ? density : DEFAULT_PLANK_DENSITY,
-      frictionAir: 0.002,
-      friction: 1,
-      // Let contacts overlap up to 0.5 px (default 0.05) before Matter pushes them apart.
-      // Otherwise tiny corrections where the plank's end meets the floor fight the pivot,
-      // the plank never quite settles, and cubes on it slowly creep.
-      slop: 0.5,
-      chamfer: { radius: unit * 0.15 },
-      collisionFilter: { group: pivotGroup },
-      plugin: {
-        // Read by the on-screen labels (labels.js).
-        seesaw: { leftArm, rightArm, thickness: seesawHeight },
-        // A spring at the pivot that turns the plank back toward level (physics.js).
-        returnSpring: {
-          stiffness: newtonMetresPerDegreeToTorquePerRadian(spring >= 0 ? spring : DEFAULT_PIVOT_SPRING),
-          pivot: { x: anchorX, y: pivotY },
-          angle: 0,
-          dampingRatio: 1,
-        },
-      },
-      render: fill(palette[0]),
-    },
-  );
-
-  const pivotConstrain = Constraint.create({
-    label: "seesawPivot",
-    pointA: { x: anchorX, y: pivotY },
-    bodyB: seesaw,
-    // Where the pivot is on the plank, relative to the plank's centre (Matter rotates
-    // this point with the plank).
-    pointB: { x: anchorX - plankCentreX, y: 0 },
-    stiffness: 1
+  // An equilateral triangle, tip up, with its corners pivotRadius from its centre.
+  const r = pivotRadius;
+  const halfBase = r * Math.cos(Math.PI / 6);
+  sim.add({
+    label: 'pivotTriangle',
+    body: RigidBodyDesc.fixed().setTranslation(anchorX, anchorY),
+    colliders: [
+      ColliderDesc.triangle({ x: 0, y: -r }, { x: halfBase, y: r / 2 }, { x: -halfBase, y: r / 2 })
+        .setCollisionGroups(PIVOT_COLLISION_GROUPS),
+    ],
+    style: { fill: FRAME_COLOR },
+    data: { radius: r },
   });
 
-  return [pivotTriangle, seesaw, pivotConstrain];
-} 
+  // The fixed point the plank turns about. It has no shape, so nothing hits it.
+  const anchor = sim.add({ label: 'seesawAnchor', body: RigidBodyDesc.fixed().setTranslation(pivot.x, pivot.y) });
 
+  const plank = sim.add({
+    label: 'seesaw',
+    body: RigidBodyDesc.dynamic()
+      .setTranslation(plankCentreX, pivotY)
+      // Rapier lets bodies that barely move fall asleep, and a plank easing toward its
+      // spring's rest tilt can move slowly enough to stop short of it.
+      .setCanSleep(false)
+      .setAngularDamping(0.12),
+    colliders: [
+      ColliderDesc.cuboid(seesawWidth / 2, seesawHeight / 2)
+        .setDensity(density > 0 ? density : DEFAULT_PLANK_DENSITY)
+        .setFriction(1)
+        .setCollisionGroups(PLANK_COLLISION_GROUPS),
+    ],
+    style: { fill: palette[0], cornerRadius: unit * 0.15 },
+  });
 
-function fill(color) {
-  return { fillStyle: color, strokeStyle: 'rgba(0, 0, 0, 0.25)', lineWidth: 1 };
+  const joint = sim.world.createImpulseJoint(JointData.revolute({ x: 0, y: 0 }, pivotOnPlank), anchor.body, plank.body, true);
+  // ForceBased: the motor's stiffness is a torque per radian, so heavier planks tilt less.
+  joint.configureMotorModel(MotorModel.ForceBased);
+
+  // Read by the on-screen labels (labels.js).
+  plank.data.seesaw = { leftArm, rightArm, thickness: seesawHeight, pivot, pivotOnPlank };
+  // A spring at the pivot that turns the plank back toward level (physics.js).
+  plank.data.returnSpring = {
+    joint,
+    stiffness: newtonMetresPerDegreeToTorquePerRadian(spring >= 0 ? spring : DEFAULT_PIVOT_SPRING),
+    pivot,
+    angle: 0,
+    dampingRatio: 1,
+  };
 }
